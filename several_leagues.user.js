@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Several Leagues
 // @namespace    hh-several-leagues
-// @version      5.0.2
+// @version      5.0.3
 // @author       arush
 // @description  Several League enhancements (Only Tested on Hentai Heroes)
 // @match        *://*.hentaiheroes.com/*leagues.html*
@@ -1183,6 +1183,14 @@ async function severalLeagues() {
         if (typeof resolveCollectionDone === 'function') resolveCollectionDone();
     }
 
+    // The game hides its tooltip on mouse leave, which may never come when the
+    // icon is hidden or removed while hovered, so trigger it ourselves.
+    function hideGameTooltip(el) {
+        if (!el.matches(':hover')) return;
+        unsafeWindow.$?.(el).trigger('mouseleave').trigger('mouseout');
+        document.querySelectorAll('.hh_tooltip_new').forEach(t => t.remove());
+    }
+
     function applyCautionIcons(historyData, instaPlayers, remainingPlayers, oldInstaBoosters) {
 
         function addCautionIcon(row, playerId, historyData, maxBatches = MAX_DISPLAY_BATCHES, insta = true, oldInsta = false) {
@@ -1244,84 +1252,30 @@ async function severalLeagues() {
                 </div>`;
             });
 
-            const tooltip = document.createElement('div');
-            tooltip.className = 'hh-caution-tooltip';
-
             let header;
             if (insta) {
-                header = `<div style="margin-bottom:6px; color:#ff3300ff; font-size: 1rem;">INSTABOOSTER Detected</div>`;
+                header = `<div style="margin-bottom:6px; color:#ff3300ff; font-size:0.85rem;">INSTABOOSTER Detected</div>`;
             } else if (oldInsta) {
-                header = `<div style="margin-bottom:6px; color:#ff3300ff; font-size: 1rem;">Former INSTABOOSTER</div>`;
+                header = `<div style="margin-bottom:6px; color:#ff3300ff; font-size:0.85rem;">Former INSTABOOSTER</div>`;
             } else {
-                header = `<div style="margin-bottom:6px; color:#185affff; font-size: 1rem;">Booster History</div>`;
+                header = `<div style="margin-bottom:6px; color:#185affff; font-size:0.85rem;">Booster History</div>`;
             }
 
             let html = header + liveTexts.join('');
 
             // PAST LEAGUE section only if there's at least one archived batch shown
             if (pastTexts.length) {
-                html += `<div style="margin:8px 0 4px; color:#c98a3a; font-size:0.85rem; opacity:0.85; border-top:1px solid rgba(255,255,255,0.15); padding-top:6px;">PAST LEAGUE</div>`;
+                html += `<div style="margin:8px 0 4px; color:#c98a3a; font-size:0.7rem; opacity:0.85; border-top:1px solid rgba(255,255,255,0.15); padding-top:6px;">PAST LEAGUE</div>`;
                 html += `<div style="opacity:0.6;">${pastTexts.join('')}</div>`;
             }
 
-            tooltip.innerHTML = html;
-
-            Object.assign(tooltip.style, {
-                position: 'absolute',
-                background: 'rgba(0,0,0,0.9)',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                fontSize: '0.9rem',
-                lineHeight: '1.5',
-                maxWidth: '90vw',      // responsive width
-                wordWrap: 'break-word',// allow wrapping
-                whiteSpace: 'normal',  // allow multiple lines
-                zIndex: 9999,
-                display: 'none',
-                pointerEvents: 'none',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
-            });
-
-            document.body.appendChild(tooltip);
-
-            icon.addEventListener('mouseenter', () => {
-                // Temporarily display tooltip to measure size
-                tooltip.style.display = 'block';
-                tooltip.style.visibility = 'hidden';
-                const tooltipWidth = tooltip.offsetWidth;
-                const tooltipHeight = tooltip.offsetHeight;
-                tooltip.style.visibility = 'visible';
-                tooltip.style.display = 'none';
-
-                const rect = icon.getBoundingClientRect();
-                let top = rect.bottom + window.scrollY + 6;
-                let left = rect.left + window.scrollX + rect.width / 2;
-
-                // Horizontal clamp
-                const halfWidth = tooltipWidth / 2;
-                left = Math.max(left, window.scrollX + halfWidth + 8);
-                left = Math.min(left, window.scrollX + window.innerWidth - halfWidth - 8);
-
-                // Vertical clamp: flip above if not enough space
-                if (top + tooltipHeight > window.scrollY + window.innerHeight - 8) {
-                    top = rect.top + window.scrollY - tooltipHeight - 6;
-                }
-
-                // Clamp top to prevent going off the top
-                top = Math.max(top, window.scrollY + 8);
-
-                tooltip.style.top = `${top}px`;
-                tooltip.style.left = `${left}px`;
-                tooltip.style.transform = 'translateX(-50%)';
-                tooltip.style.display = 'block';
-            });
-
-            icon.addEventListener('mouseleave', () => {
-                tooltip.style.display = 'none';
-            });
+            // The game shows its own tooltip for any element with a `tooltip`
+            // attribute (HTML allowed), and handles positioning and hiding.
+            icon.setAttribute('tooltip', `<div style="white-space:nowrap; text-align:left; font-size:0.75rem; line-height:1.5;">${html}</div>`);
 
             // Hide icon on right click
             icon.addEventListener('contextmenu', (e) => {
+                hideGameTooltip(icon);
                 icon.style.display = 'none';
                 e.preventDefault();
             });
@@ -1938,8 +1892,11 @@ async function severalLeagues() {
         if (!config.addInstaBoosterDetection.enabled) return;
         if (!window.__instaBoosterCache) return;
 
-        // drop existing icons/tooltips, they were built from the old history
-        document.querySelectorAll('.hh-caution, .hh-caution-tooltip').forEach(el => el.remove());
+        // drop existing icons, their tooltips were built from the old history
+        document.querySelectorAll('.hh-caution').forEach(el => {
+            hideGameTooltip(el);
+            el.remove();
+        });
         buildBoosterExpiryMap(config);
 
         const cache = window.__instaBoosterCache;
