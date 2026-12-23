@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Several Leagues
 // @namespace    hh-several-leagues
-// @version      5.0.3
+// @version      5.0.4
 // @author       arush
 // @description  Several League enhancements (Only Tested on Hentai Heroes)
 // @match        *://*.hentaiheroes.com/*leagues.html*
@@ -253,6 +253,32 @@ async function severalLeagues() {
     // lifetime-signature of a batch, for dedupe/merge (order-independent)
     const batchSig = (batch) => batch.map(b => b.lifetime).sort((a, b) => a - b).join(',');
 
+    // Drops duplicate batches and partial views of a fuller batch (e.g. seen
+    // while the player was still equipping, or after some had expired).
+    // Boosters match by id, or by lifetime when either side has no id.
+    function dropCoveredBatches(batches) {
+        const sameBooster = (a, b) => (a.id != null && b.id != null)
+            ? a.id === b.id
+            : a.lifetime === b.lifetime;
+        const covers = (big, small) => small.length <= big.length &&
+            small.every(x => big.some(y => sameBooster(x, y)));
+        const realIds = (batch) => batch.filter(b => b.id != null).length;
+
+        const kept = [];
+        for (const batch of batches) {
+            if (!batch.length) continue;
+            // on equal length, keep the stored copy unless the new one has more ids
+            const covered = kept.some(k => covers(k, batch) &&
+                (k.length > batch.length || realIds(k) >= realIds(batch)));
+            if (covered) continue;
+            for (let i = kept.length - 1; i >= 0; i--) {
+                if (covers(batch, kept[i])) kept.splice(i, 1);
+            }
+            kept.push(batch);
+        }
+        return kept;
+    }
+
     // ==================================================================
     // ============= Convert-on-read seam (migrations) ==================
     // ==================================================================
@@ -335,7 +361,7 @@ async function severalLeagues() {
             const batches = (Array.isArray(players[id]) ? players[id] : [])
                 .map(coerceBatch)
                 .filter(b => b.length);
-            if (batches.length) out[id] = batches;
+            if (batches.length) out[id] = dropCoveredBatches(batches);
         }
         return out;
     }
@@ -374,7 +400,7 @@ async function severalLeagues() {
         (incomingBatches || []).forEach(consider);
 
         // newest-first by the batch's latest lifetime, cap to display limit
-        return [...bySig.values()]
+        return dropCoveredBatches([...bySig.values()])
             .sort((a, b) => Math.max(...b.map(x => x.lifetime)) - Math.max(...a.map(x => x.lifetime)))
             .slice(0, MAX_DISPLAY_BATCHES);
     }
@@ -545,7 +571,8 @@ async function severalLeagues() {
     }
 
     // union of two histories: per player, union of batches deduped by lifetime
-    // signature, preferring the copy that carries real booster ids.
+    // signature (preferring the copy that carries real booster ids), minus
+    // partial views of a fuller batch.
     function mergeHistoriesUnion(a = {}, b = {}) {
         const out = {};
         const ids = new Set([...Object.keys(a), ...Object.keys(b)]);
@@ -561,7 +588,7 @@ async function severalLeagues() {
             };
             (a[id] || []).forEach(consider);
             (b[id] || []).forEach(consider);
-            if (bySig.size) out[id] = [...bySig.values()];
+            if (bySig.size) out[id] = dropCoveredBatches([...bySig.values()]);
         }
         return out;
     }
@@ -938,50 +965,10 @@ async function severalLeagues() {
 
         function dedupeHistory(history) {
             const cleaned = {};
-
             for (const playerId in history) {
-
-                const batches = history[playerId];
-                const uniqueBatches = [];
-
-                for (const batch of batches) {
-
-                    if (!batch.length) continue;
-
-                    let inserted = false;
-                    const idx = makeBatchIndex(batch);
-
-                    for (let i = 0; i < uniqueBatches.length; i++) {
-
-                        const existing = uniqueBatches[i];
-
-                        const same =
-                            existing.length === batch.length &&
-                            isBatchSubset(existing, idx);
-
-                        if (!same) continue;
-
-                        const { hasNull } = batchIdState(existing);
-                        const { hasReal } = batchIdState(batch);
-
-                        if (hasNull && hasReal) {
-                            uniqueBatches[i] = batch;
-                        }
-
-                        inserted = true;
-                        break;
-                    }
-
-                    if (!inserted) {
-                        uniqueBatches.push(batch);
-                    }
-                }
-
-                if (uniqueBatches.length) {
-                    cleaned[playerId] = uniqueBatches;
-                }
+                const batches = dropCoveredBatches(history[playerId]);
+                if (batches.length) cleaned[playerId] = batches;
             }
-
             return cleaned;
         }
 
