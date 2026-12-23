@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Several Leagues
 // @namespace    hh-several-leagues
-// @version      5.0.1
+// @version      5.0.2
 // @author       arush
 // @description  Several League enhancements (Only Tested on Hentai Heroes)
 // @match        *://*.hentaiheroes.com/*leagues.html*
@@ -1028,13 +1028,15 @@ async function severalLeagues() {
             if (!playerHistory || !playerHistory.length) return false;
 
             const now = server_now_ts;
+            // Check every expired batch: synced history isn't in chronological
+            // order, so "the last 4" may not be the most recent ones. The 24h
+            // window below already rules out anything too old.
             const expiredBatches = playerHistory
                 .filter(batch =>
                     batch.length &&
                     Number.isFinite(batch[batch.length - 1].lifetime) &&
                     batch[batch.length - 1].lifetime <= now
-                )
-                .slice(-4);
+                );
 
             for (const expiredBatch of expiredBatches) {
                 const lastExpiredBatchEnd = expiredBatch[0].lifetime;
@@ -1930,14 +1932,17 @@ async function severalLeagues() {
         || gitHubSync.isEnabled();
     if (!collectionWillRun) resolveCollectionDone();
 
-    // Re-render hook: lets a background history merge repaint caution icons.
+    // Re-render hook: after a background history merge, re-run detection on the
+    // merged history (it may contain batches this device never saw) and repaint.
     function onHistoryChanged() {
         if (!config.addInstaBoosterDetection.enabled) return;
         if (!window.__instaBoosterCache) return;
+
+        // drop existing icons/tooltips, they were built from the old history
+        document.querySelectorAll('.hh-caution, .hh-caution-tooltip').forEach(el => el.remove());
+        buildBoosterExpiryMap(config);
+
         const cache = window.__instaBoosterCache;
-        // refresh the in-memory history reference to the freshly merged copy
-        const fresh = readHistoryLocal();
-        if (fresh.leagueKey === currentLeagueKey) cache.historyData = fresh.history;
         applyCautionIcons(
             cache.historyData, cache.instaPlayers,
             window.__remainingBoosterPlayers, window.__oldInstaBoosters
