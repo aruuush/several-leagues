@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Several Leagues
 // @namespace    hh-several-leagues
-// @version      5.0.4
+// @version      5.0.5
 // @author       arush
 // @description  Several League enhancements (Only Tested on Hentai Heroes)
 // @match        *://*.hentaiheroes.com/*leagues.html*
@@ -30,7 +30,6 @@
 // @grant        GM_info
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        GM_deleteValue
 // @grant        GM.xmlHttpRequest
 // @connect      api.github.com
 // ==/UserScript==
@@ -235,7 +234,7 @@ async function severalLeagues() {
 
         const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r({ __timeout: true }), ms))]);
 
-        return { isEnabled, configPresent, state, ghGet, ghPutSafe, PATHS, SHA, withTimeout, info };
+        return { isEnabled, state, ghGet, ghPutSafe, PATHS, SHA, withTimeout, info };
     }
 
     // ---- batch coercion at the GitHub boundary (defensive) ----
@@ -249,9 +248,6 @@ async function severalLeagues() {
                 : { id: b?.id ?? null, lifetime: Number(b?.lifetime) }))
             .filter(b => Number.isFinite(b.lifetime));
     }
-
-    // lifetime-signature of a batch, for dedupe/merge (order-independent)
-    const batchSig = (batch) => batch.map(b => b.lifetime).sort((a, b) => a - b).join(',');
 
     // Drops duplicate batches and partial views of a fuller batch (e.g. seen
     // while the player was still equipping, or after some had expired).
@@ -370,37 +366,20 @@ async function severalLeagues() {
     }
 
     // ---- populate the in-memory display seed from the reappears snapshot ----
-    // Reads the GM-local snapshot for the current league and tags each batch
-    // fromArchive:true. Called at collection time and again after a reset fold
-    // rebuilds the snapshot. Never writes into live history.
+    // Reads the GM-local snapshot for the current league. Called at collection
+    // time and again after a reset fold rebuilds the snapshot. Never writes
+    // into live history.
     function seedFromReappears() {
-        const reappears = readReappears(server_now_ts + season_end_at) || {};
-        window.__seededArchive = {};
-        for (const id in reappears) {
-            window.__seededArchive[id] = reappears[id].map(batch =>
-                batch.map(b => ({ id: b.id, lifetime: b.lifetime, fromArchive: true }))
-            );
-        }
+        window.__seededArchive = readReappears(currentLeagueKey) || {};
     }
 
-    // ---- archive merge: union of batches per player, deduped by signature,
-    //      newest-first, capped to MAX_DISPLAY_BATCHES. Prefers the copy that
-    //      carries real booster ids over a null-id copy. ----
+    // ---- archive merge: union of batches per player, without duplicates or
+    //      partials, newest-first, capped to MAX_DISPLAY_BATCHES. ----
     function foldBatchesIntoArchive(existingBatches, incomingBatches) {
-        const bySig = new Map();
-        const consider = (batch) => {
-            const b = coerceBatch(batch);
-            if (!b.length) return;
-            const key = batchSig(b);
-            const hasReal = b.some(x => x.id != null);
-            const prev = bySig.get(key);
-            if (!prev || (hasReal && !prev.some(x => x.id != null))) bySig.set(key, b);
-        };
-        (existingBatches || []).forEach(consider);
-        (incomingBatches || []).forEach(consider);
+        const batches = [...(existingBatches || []), ...(incomingBatches || [])].map(coerceBatch);
 
         // newest-first by the batch's latest lifetime, cap to display limit
-        return dropCoveredBatches([...bySig.values()])
+        return dropCoveredBatches(batches)
             .sort((a, b) => Math.max(...b.map(x => x.lifetime)) - Math.max(...a.map(x => x.lifetime)))
             .slice(0, MAX_DISPLAY_BATCHES);
     }
@@ -570,25 +549,14 @@ async function severalLeagues() {
         }
     }
 
-    // union of two histories: per player, union of batches deduped by lifetime
-    // signature (preferring the copy that carries real booster ids), minus
-    // partial views of a fuller batch.
+    // union of two histories: per player, all batches from both sides without
+    // duplicates or partial views of a fuller batch.
     function mergeHistoriesUnion(a = {}, b = {}) {
         const out = {};
         const ids = new Set([...Object.keys(a), ...Object.keys(b)]);
         for (const id of ids) {
-            const bySig = new Map();
-            const consider = (rawBatch) => {
-                const batch = coerceBatch(rawBatch);
-                if (!batch.length) return;
-                const key = batchSig(batch);
-                const hasReal = batch.some(x => x.id != null);
-                const prev = bySig.get(key);
-                if (!prev || (hasReal && !prev.some(x => x.id != null))) bySig.set(key, batch);
-            };
-            (a[id] || []).forEach(consider);
-            (b[id] || []).forEach(consider);
-            if (bySig.size) out[id] = dropCoveredBatches([...bySig.values()]);
+            const batches = dropCoveredBatches([...(a[id] || []), ...(b[id] || [])].map(coerceBatch));
+            if (batches.length) out[id] = batches;
         }
         return out;
     }
@@ -714,24 +682,11 @@ async function severalLeagues() {
                 const memberId = getMemberIdFromRow(row);
                 if (!memberId) return;
 
+                // my own row gets an invisible placeholder to keep names aligned
                 const isMySelf = isMyRow(row);
+                const starEl = createStarElement(starredSet.has(memberId), isMySelf);
 
-                let starEl;
-
-                if (isMySelf) {
-                    // Create invisible placeholder
-                    starEl = document.createElement('span');
-                    starEl.className = 'hh-star-toggle';
-                    starEl.textContent = '\u2606';
-                    starEl.style.visibility = 'hidden';
-                    starEl.style.marginRight = '0.3rem';
-                    starEl.style.fontSize = '1.3rem';
-                    starEl.style.userSelect = 'none';
-                } else {
-                    // Normal star logic
-                    const isStarred = starredSet.has(memberId);
-                    starEl = createStarElement(isStarred);
-
+                if (!isMySelf) {
                     starEl.addEventListener('click', e => {
                         e.stopPropagation();
                         const currentlyStarred = starredSet.has(memberId);
@@ -777,7 +732,7 @@ async function severalLeagues() {
 
         function applyModeFilter(starredSet, mode) {
 
-            document.querySelectorAll('.data-row.body-row').forEach(row => {
+            getAllRows().forEach(row => {
                 const id = getMemberIdFromRow(row);
                 const isStar = id && starredSet.has(id);
 
@@ -884,12 +839,10 @@ async function severalLeagues() {
             starredSet.clear();
             latest.forEach(id => starredSet.add(id));
             // repaint existing star toggles
-            document.querySelectorAll('.data-row.body-row').forEach(row => {
-                const nickSpan = row.querySelector('.data-column[column="nickname"] .nickname[id-member]');
+            getAllRows().forEach(row => {
                 const el = row.querySelector('.hh-star-toggle');
-                if (!nickSpan || !el || row.classList.contains('player-row')) return;
-                const id = nickSpan.getAttribute('id-member');
-                updateStarVisual(el, starredSet.has(id));
+                if (!el || isMyRow(row)) return;
+                updateStarVisual(el, starredSet.has(getMemberIdFromRow(row)));
             });
             const mode = GM_getValue(FILTER_MODE_KEY, 'all');
             applyModeFilter(starredSet, mode);
@@ -899,84 +852,23 @@ async function severalLeagues() {
     // ------------ Build Booster Map and InstaBooster Detection ------------
     function buildBoosterExpiryMap(CONFIG) {
 
-        function makeBatchIndex(batch) {
-            const byId = new Map();
-            const byTime = new Map();
-
-            for (const b of batch) {
-                if (b.id != null) byId.set(b.id, b);
-                byTime.set(b.lifetime, b);
-            }
-
-            return { byId, byTime };
-        }
-
-        function boosterExistsInBatch(booster, index) {
-            // A booster's identity is its equipped id. Two different boosters
-            // (e.g. an old expiring one and a freshly re-equipped one) can share
-            // a lifetime but are NOT the same booster. Only fall back to matching
-            // by time when the id is missing on this side (legacy/partial data).
-            if (booster.id != null) {
-                return index.byId.has(booster.id);
-            }
-            return index.byTime.has(booster.lifetime);
-        }
-
-        function isBatchSubset(oldBatch, newIndex) {
-            for (const oldBooster of oldBatch) {
-                if (!boosterExistsInBatch(oldBooster, newIndex)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        function batchIdState(batch) {
-            let hasNull = false;
-            let hasReal = false;
-
-            for (const b of batch) {
-                if (b.id == null) hasNull = true;
-                else hasReal = true;
-
-                if (hasNull && hasReal) break;
-            }
-
-            return { hasNull, hasReal };
-        }
-
         function loadHistory() {
             const stored = readHistoryLocal();
-            const currentLeagueKey = server_now_ts + season_end_at;
 
             if (stored.leagueKey !== currentLeagueKey) {
                 // League changed (or first ever). The reset FOLD is handled
                 // separately (before this runs) in the main flow; here we just
                 // return an empty current-league history to accumulate into.
                 GM_setValue(INSTABOOSTER_PLAYER_HISTORY_KEY, []);
-                return { leagueKey: currentLeagueKey, history: {} };
+                return {};
             }
-            return { leagueKey: currentLeagueKey, history: stored.history || {} };
-        }
 
-        function saveHistory(data) {
-            writeHistoryLocal(data.leagueKey, data.history);
-        }
-
-        function dedupeHistory(history) {
             const cleaned = {};
-            for (const playerId in history) {
-                const batches = dropCoveredBatches(history[playerId]);
+            for (const playerId in stored.history) {
+                const batches = dropCoveredBatches(stored.history[playerId]);
                 if (batches.length) cleaned[playerId] = batches;
             }
             return cleaned;
-        }
-
-        function loadAndCleanHistory() {
-            const historyData = loadHistory();
-            // batches are already object-shaped ({id, lifetime}); just dedupe.
-            historyData.history = dedupeHistory(historyData.history || {});
-            return historyData;
         }
 
         function extractBoosters(boosters) {
@@ -1041,63 +933,14 @@ async function severalLeagues() {
         }
 
         function updateBoosterHistory(history, playerId, batches) {
-            if (!history[playerId]) history[playerId] = [];
-
-            const storedBatches = history[playerId];
-            for (const batch of batches) {
-                const newBatch = batch.map(b => ({
-                    id: b.id_member_booster_equipped,
-                    lifetime: b.lifetime
-                }));
-
-                let exists = false;
-                const newIndex = makeBatchIndex(newBatch);
-                const { hasReal } = batchIdState(newBatch);
-
-                for (let i = storedBatches.length - 1; i >= 0; i--) {
-                    const oldBatch = storedBatches[i];
-                    const oldIndex = makeBatchIndex(oldBatch);
-                    const oldInNew = isBatchSubset(oldBatch, newIndex); // old ⊆ new
-                    const newInOld = isBatchSubset(newBatch, oldIndex); // new ⊆ old
-                    const sameContent = oldInNew && oldBatch.length === newBatch.length;
-
-                    const { hasNull } = batchIdState(oldBatch);
-
-                    if (sameContent && hasNull && hasReal) {
-                        // same batch, new copy has real ids -> replace
-                        storedBatches.splice(i, 1);
-                        continue;
-                    }
-
-                    if (sameContent) {
-                        exists = true;
-                        break;
-                    }
-
-                    // new batch is a partial view of a fuller stored batch:
-                    // it's already covered, don't store the partial duplicate.
-                    if (newInOld && newBatch.length < oldBatch.length) {
-                        exists = true;
-                        break;
-                    }
-
-                    // old batch is a partial view of the fuller new batch:
-                    // drop the partial, the new fuller one will be stored.
-                    if (oldInNew) storedBatches.splice(i, 1);
-                }
-
-                if (!exists) storedBatches.push(newBatch);
-            }
+            const newBatches = batches.map(batch => batch.map(b => ({
+                id: b.id_member_booster_equipped,
+                lifetime: b.lifetime
+            })));
+            history[playerId] = dropCoveredBatches([...(history[playerId] || []), ...newBatches]);
         }
 
-        function finalizeHistory(historyData) {
-            const leagueKey = server_now_ts + season_end_at;
-            saveHistory({ leagueKey, history: historyData.history });
-            // Push happens in the background reconcile (syncHistory), which
-            // union-merges and pushes only if the result differs from remote.
-        }
-
-        function finalizeInstaPlayers(CONFIG, opponents, instaPlayers, instaBoostedHistory, historyData) {
+        function finalizeInstaPlayers(CONFIG, opponents, instaPlayers, instaBoostedHistory, history) {
             const instaSet = new Set(instaPlayers);
 
             const oldInstaBoosters = instaBoostedHistory.filter(id => !instaSet.has(id));
@@ -1117,14 +960,14 @@ async function severalLeagues() {
             }
             window.__remainingBoosterPlayers = remainingPlayers;
             window.__instaBoosterCache = {
-                historyData: historyData.history,
+                historyData: history,
                 instaPlayers
             };
 
-            if (instaPlayers.length && CONFIG.addInstaBoosterDetection.enabled) {
+            if (CONFIG.addInstaBoosterDetection.enabled) {
                 doWhenSelectorAvailable('.data-row.body-row', () => {
                     applyCautionIcons(
-                        historyData.history,
+                        history,
                         instaPlayers,
                         remainingPlayers,
                         oldInstaBoosters
@@ -1135,12 +978,12 @@ async function severalLeagues() {
 
         const opponents = Array.isArray(opponents_list) ? opponents_list : [];
 
-        const historyData = loadAndCleanHistory();
+        const history = loadHistory();
 
         // ---- Seed archived batches (reappearing flagged players) into the
         //      in-memory display layer so their ⚠️ + PAST LEAGUE tooltip show
-        //      from day 1. Tagged fromArchive:true; NEVER saved into live
-        //      history (kept out of detection + storage). ----
+        //      from day 1. NEVER saved into live history (kept out of
+        //      detection + storage). ----
         seedFromReappears();
 
         window.boosterExpiries = new Map();
@@ -1155,16 +998,18 @@ async function severalLeagues() {
             if (!boosterObjs.length) continue;
 
             const batches = buildBoosterBatches(boosterObjs);
-            const playerHistory = historyData.history[id] ?? [];
+            const playerHistory = history[id] ?? [];
             const instaFlag = detectInstaBoost(batches, playerHistory);
-            window.boosterExpiries.set(id, { boosters: boosterObjs, insta: instaFlag });
+            window.boosterExpiries.set(id, { boosters: boosterObjs });
             if (instaFlag) instaPlayers.push(id);
 
-            updateBoosterHistory(historyData.history, id, batches);
+            updateBoosterHistory(history, id, batches);
         }
 
-        finalizeHistory(historyData);
-        finalizeInstaPlayers(CONFIG, opponents, instaPlayers, instaBoostedHistory, historyData);
+        // Push happens in the background reconcile (syncHistory), which
+        // union-merges and pushes only if the result differs from remote.
+        writeHistoryLocal(currentLeagueKey, history);
+        finalizeInstaPlayers(CONFIG, opponents, instaPlayers, instaBoostedHistory, history);
 
         // local history for this load is now written; unblock the background merge
         if (typeof resolveCollectionDone === 'function') resolveCollectionDone();
@@ -1180,7 +1025,7 @@ async function severalLeagues() {
 
     function applyCautionIcons(historyData, instaPlayers, remainingPlayers, oldInstaBoosters) {
 
-        function addCautionIcon(row, playerId, historyData, maxBatches = MAX_DISPLAY_BATCHES, insta = true, oldInsta = false) {
+        function addCautionIcon(row, playerId, insta, oldInsta) {
             const liveHistory = historyData[playerId] || [];
             const archivedHistory = (window.__seededArchive && window.__seededArchive[playerId]) || [];
 
@@ -1208,7 +1053,8 @@ async function severalLeagues() {
             // dimmer palette for the PAST LEAGUE section
             const pastColors = ['#b9741e', '#a8631a', '#985616', '#8a4c13'];
 
-            // ---- LIVE (this league) batches: numbered 1..n, cap to maxBatches.
+            // ---- LIVE (this league) batches: numbered 1..n, cap to
+            //      MAX_DISPLAY_BATCHES.
             //      Live batches are never evicted by the cap; archived fill the
             //      remaining slots. ----
             // sort batches chronologically (by the batch's expiry time) so the
@@ -1216,8 +1062,8 @@ async function severalLeagues() {
             const batchTime = (batch) => Math.max(...batch.map(b => b.lifetime));
             const liveSorted = [...liveHistory].sort((a, b) => batchTime(a) - batchTime(b));
 
-            // keep the most recent maxBatches (from the end after sorting)
-            const liveSlice = liveSorted.slice(-maxBatches);
+            // keep the most recent MAX_DISPLAY_BATCHES (from the end after sorting)
+            const liveSlice = liveSorted.slice(-MAX_DISPLAY_BATCHES);
             const liveTexts = liveSlice.map((batch, index) => {
                 const times = batch.map(b => fmt(b.lifetime)).join(', ');
                 return `<div style="color:${colors[index % colors.length]}; margin-bottom:4px;">
@@ -1228,7 +1074,7 @@ async function severalLeagues() {
 
             // remaining slots for PAST LEAGUE (archived already newest-first;
             // show oldest-first here for consistent chronological reading)
-            const remainingSlots = Math.max(0, maxBatches - liveSlice.length);
+            const remainingSlots = Math.max(0, MAX_DISPLAY_BATCHES - liveSlice.length);
             const pastSorted = [...archivedHistory].sort((a, b) => batchTime(a) - batchTime(b));
             const pastSlice = remainingSlots ? pastSorted.slice(-remainingSlots) : [];
             const pastTexts = pastSlice.map((batch, index) => {
@@ -1271,6 +1117,9 @@ async function severalLeagues() {
         }
 
         const seeded = window.__seededArchive || {};
+        const instaSet = new Set(instaPlayers);
+        const oldInstaSet = new Set(oldInstaBoosters);
+        const remainingSet = new Set(remainingPlayers);
 
         document.querySelectorAll('.data-row.body-row').forEach(row => {
             const id = Number(
@@ -1278,22 +1127,18 @@ async function severalLeagues() {
             );
             if (!id) return;
 
-            const instaSet = new Set(instaPlayers);
-            const oldInstaSet = new Set(oldInstaBoosters);
-            const remainingSet = new Set(remainingPlayers);
-
             // A player only in the archive (reappearing flagged player) shows as
             // Former INSTABOOSTER from day 1, even before any live detection.
             const inArchive = !!seeded[id] && seeded[id].length;
 
             if (instaSet.has(id)) {
-                addCautionIcon(row, id, historyData, MAX_DISPLAY_BATCHES, true, false);
+                addCautionIcon(row, id, true, false);
             }
             else if (oldInstaSet.has(id) || inArchive) {
-                addCautionIcon(row, id, historyData, MAX_DISPLAY_BATCHES, false, true);
+                addCautionIcon(row, id, false, true);
             }
             else if (remainingSet.has(id)) {
-                addCautionIcon(row, id, historyData, MAX_DISPLAY_BATCHES, false, false);
+                addCautionIcon(row, id, false, false);
             }
         });
     }
@@ -1884,13 +1729,7 @@ async function severalLeagues() {
             hideGameTooltip(el);
             el.remove();
         });
-        buildBoosterExpiryMap(config);
-
-        const cache = window.__instaBoosterCache;
-        applyCautionIcons(
-            cache.historyData, cache.instaPlayers,
-            window.__remainingBoosterPlayers, window.__oldInstaBoosters
-        );
+        buildBoosterExpiryMap(config); // also redraws the icons
     }
 
     // ---- Synchronous reset capture (no network) ----
